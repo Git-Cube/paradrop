@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Paradrop</string>
+    <key>CFBundleDisplayName</key>
+    <string>Paradrop</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.paradrop.app</string>
+    <key>CFBundleExecutable</key>
+    <string>Paradrop</string>
+    <key>CFBundleIconFile</key>
+    <string>paradrop</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleShortVersionString</key>
+    <string>__VERSION__</string>
+    <key>CFBundleVersion</key>
+    <string>__VERSION__</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>11.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Paradrop</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Paradrop 需要访问局域网，以便发现同一网络中的其它电脑并互传文件。</string>
+</dict>
+</plist>

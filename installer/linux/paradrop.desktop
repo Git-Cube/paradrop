@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=Paradrop
+Name[zh_CN]=Paradrop 局域网互传
+GenericName=LAN File and Text Transfer
+GenericName[zh_CN]=局域网文件与文本互传
+Comment=Send files and text to computers on the same LAN
+Comment[zh_CN]=向同一局域网内的电脑互传文件与文本
+Exec=paradrop %U
+TryExec=paradrop
+Icon=paradrop
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+Keywords=lan;transfer;file;text;airdrap;
+Keywords[zh_CN]=局域网;传输;文件;文本;空投;
+StartupNotify=true
+StartupWMClass=paradrop

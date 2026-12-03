@@ -1,0 +1,191 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using paradrop.Models;
+using paradrop.Services;
+
+namespace paradrop.Diagnostics;
+
+/// <summary>
+/// 无界面自检：在本机回环地址上验证“接收服务 + 发送客户端 + UDP 发现”的完整链路。
+/// 运行方式：dotnet run -- --selftest
+/// </summary>
+public static class SelfTest
+{
+    private static readonly List<string> Log = new();
+
+    public static int Run()
+    {
+        var logPath = Path.Combine(Path.GetTempPath(), "paradrop-selftest.log");
+        try
+        {
+            RunAsync().GetAwaiter().GetResult();
+            Write("SELFTEST PASSED");
+            Finish(logPath);
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Write("SELFTEST FAILED: " + ex);
+            Finish(logPath);
+            return 1;
+        }
+    }
+
+    private static void Finish(string logPath)
+    {
+        try
+        {
+            File.WriteAllLines(logPath, Log);
+        }
+        catch
+        {
+            // 日志写入失败不影响结果。
+        }
+    }
+
+    private static async Task RunAsync()
+    {
+        var receiveDir = CreateTempDir("receive");
+        var sourceDir = CreateTempDir("source");
+
+        try
+        {
+            var textReceived = new TaskCompletionSource<ReceiveCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fileReceived = new TaskCompletionSource<ReceiveCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var progressSeen = false;
+
+            using var server = new TransferServer(receiveDir);
+            server.ReceiveProgress += _ => progressSeen = true;
+            server.ReceiveCompleted += item =>
+            {
+                if (item.IsText)
+                    textReceived.TrySetResult(item);
+                else
+                    fileReceived.TrySetResult(item);
+            };
+            server.Start();
+            Write($"接收服务已启动，端口 {server.Port}");
+
+            var peer = new Peer
+            {
+                Id = "loopback",
+                Name = "self-test",
+                Ip = IPAddress.Loopback.ToString(),
+                Port = server.Port,
+            };
+
+            // 1. 文本
+            const string text = "你好，Paradrop！第二行。";
+            var textOutcome = await TransferClient.SendTextAsync(peer, text, "client", "selftest-client", null, CancellationToken.None);
+            Assert(textOutcome.Success, "文本发送成功");
+            var textResult = await WithTimeoutAsync(textReceived.Task, TimeSpan.FromSeconds(10), "等待文本接收超时");
+            Assert(textResult.Text == text, "接收到的文本与发送内容一致");
+            Write("文本发送/接收通过");
+
+            // 2. 文件
+            var payload = new byte[3 * 1024 * 1024 + 17];
+            new Random(2026).NextBytes(payload);
+            var sourceFile = Path.Combine(sourceDir, "payload.bin");
+            await File.WriteAllBytesAsync(sourceFile, payload);
+
+            var sendProgress = 0.0;
+            var fileOutcome = await TransferClient.SendFileAsync(
+                peer, sourceFile, "client", "selftest-client", p => sendProgress = p, CancellationToken.None);
+            Assert(fileOutcome.Success, "文件发送成功");
+            Assert(sendProgress >= 0.999, "发送进度到达 100%");
+            Assert(progressSeen, "收到接收进度事件");
+
+            var fileResult = await WithTimeoutAsync(fileReceived.Task, TimeSpan.FromSeconds(30), "等待文件接收超时");
+            Assert(fileResult.SavedPath is not null && File.Exists(fileResult.SavedPath), "文件已保存到接收目录");
+            var savedBytes = await File.ReadAllBytesAsync(fileResult.SavedPath!);
+            Assert(savedBytes.Length == payload.Length && savedBytes.SequenceEqual(payload), "接收到的文件内容一致");
+            Write($"文件发送/接收通过（{savedBytes.Length} 字节）");
+
+            // 3. 同名文件自动改名
+            var secondOutcome = await TransferClient.SendFileAsync(
+                peer, sourceFile, "client", "selftest-client", null, CancellationToken.None);
+            Assert(secondOutcome.Success, "第二次发送同名文件成功");
+            Assert(secondOutcome.SavedPath != fileResult.SavedPath, "同名文件已自动重命名");
+
+            // 4. UDP 发现（使用独立端口，避免与正在运行的实例抢包）
+            var discoveryPort = GetFreeUdpPort();
+            using var discovery = new DiscoveryService(server.Port, "self-test", "selftest-discovery", discoveryPort);
+            var discovered = new TaskCompletionSource<Peer>(TaskCreationOptions.RunContinuationsAsynchronously);
+            discovery.PeerUpdated += p => discovered.TrySetResult(p);
+            discovery.Start();
+
+            var beaconJson = "{\"app\":\"paradrop\",\"v\":1,\"id\":\"fake-peer-id\",\"name\":\"fake-peer\",\"port\":48600,\"os\":\"test\"}";
+            using var udp = new UdpClient();
+            await udp.SendAsync(
+                Encoding.UTF8.GetBytes(beaconJson),
+                new IPEndPoint(IPAddress.Loopback, discoveryPort));
+
+            var discoveredPeer = await WithTimeoutAsync(discovered.Task, TimeSpan.FromSeconds(5), "等待 UDP 发现超时");
+            Assert(discoveredPeer.Name == "fake-peer", "UDP 发现解析出的设备名正确");
+            Assert(discoveredPeer.Port == 48600, "UDP 发现解析出的端口正确");
+            Write("UDP 设备发现通过");
+        }
+        finally
+        {
+            TryDelete(receiveDir);
+            TryDelete(sourceDir);
+        }
+    }
+
+    private static int GetFreeUdpPort()
+    {
+        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        return ((IPEndPoint)socket.LocalEndPoint!).Port;
+    }
+
+    private static string CreateTempDir(string suffix)
+    {
+        var path = Path.Combine(Path.GetTempPath(), "paradrop-selftest", suffix, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private static async Task<T> WithTimeoutAsync<T>(Task<T> task, TimeSpan timeout, string message)
+    {
+        var delay = Task.Delay(timeout);
+        var completed = await Task.WhenAny(task, delay);
+        if (completed != task)
+            throw new TimeoutException(message);
+        return await task;
+    }
+
+    private static void Assert(bool condition, string description)
+    {
+        if (!condition)
+            throw new InvalidOperationException("检查失败：" + description);
+        Write("  ✓ " + description);
+    }
+
+    private static void Write(string line)
+    {
+        Log.Add(line);
+        Console.WriteLine(line);
+    }
+
+    private static void TryDelete(string directory)
+    {
+        try
+        {
+            if (Directory.Exists(directory))
+                Directory.Delete(directory, recursive: true);
+        }
+        catch
+        {
+            // 清理失败不影响自检结果。
+        }
+    }
+}
