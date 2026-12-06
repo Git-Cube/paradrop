@@ -60,13 +60,16 @@ public static class SelfTest
         {
             var textReceived = new TaskCompletionSource<ReceiveCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
             var fileReceived = new TaskCompletionSource<ReceiveCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var folderReceived = new TaskCompletionSource<ReceiveCompleted>(TaskCreationOptions.RunContinuationsAsynchronously);
             var progressSeen = false;
 
             using var server = new TransferServer(receiveDir);
             server.ReceiveProgress += _ => progressSeen = true;
             server.ReceiveCompleted += item =>
             {
-                if (item.IsText)
+                if (item.IsFolder)
+                    folderReceived.TrySetResult(item);
+                else if (item.IsText)
                     textReceived.TrySetResult(item);
                 else
                     fileReceived.TrySetResult(item);
@@ -115,7 +118,34 @@ public static class SelfTest
             Assert(secondOutcome.Success, "第二次发送同名文件成功");
             Assert(secondOutcome.SavedPath != fileResult.SavedPath, "同名文件已自动重命名");
 
-            // 4. UDP 发现（使用独立端口，避免与正在运行的实例抢包）
+            // 4. 文件夹（含子目录、空目录）
+            var folderRoot = Path.Combine(sourceDir, "selftest-folder");
+            Directory.CreateDirectory(Path.Combine(folderRoot, "sub", "deep"));
+            Directory.CreateDirectory(Path.Combine(folderRoot, "empty"));
+            await File.WriteAllTextAsync(Path.Combine(folderRoot, "root.txt"), "alpha");
+            await File.WriteAllBytesAsync(Path.Combine(folderRoot, "sub", "nested.bin"), new byte[] { 1, 2, 3, 4, 5 });
+            await File.WriteAllTextAsync(Path.Combine(folderRoot, "sub", "deep", "leaf.txt"), "charlie");
+
+            long reportedTotal = 0;
+            var folderProgress = 0.0;
+            var folderOutcome = await TransferClient.SendFolderAsync(
+                peer, folderRoot, "client", "selftest-client",
+                total => reportedTotal = total,
+                p => folderProgress = p,
+                CancellationToken.None);
+            Assert(folderOutcome.Success, "文件夹发送成功");
+            Assert(reportedTotal > 0, "发送前已统计出文件夹总大小");
+            Assert(folderProgress >= 0.999, "文件夹发送进度到达 100%");
+
+            var folderResult = await WithTimeoutAsync(folderReceived.Task, TimeSpan.FromSeconds(30), "等待文件夹接收超时");
+            Assert(folderResult.SavedPath is not null && Directory.Exists(folderResult.SavedPath), "文件夹已保存到接收目录");
+            var savedFolder = folderResult.SavedPath!;
+            Assert(File.ReadAllText(Path.Combine(savedFolder, "root.txt")) == "alpha", "根目录文件内容一致");
+            Assert(File.ReadAllText(Path.Combine(savedFolder, "sub", "deep", "leaf.txt")) == "charlie", "嵌套子目录文件内容一致");
+            Assert(Directory.Exists(Path.Combine(savedFolder, "empty")), "空目录已保留");
+            Write("文件夹发送/接收通过");
+
+            // 5. UDP 发现（使用独立端口，避免与正在运行的实例抢包）
             var discoveryPort = GetFreeUdpPort();
             using var discovery = new DiscoveryService(server.Port, "self-test", "selftest-discovery", discoveryPort);
             var discovered = new TaskCompletionSource<Peer>(TaskCreationOptions.RunContinuationsAsynchronously);

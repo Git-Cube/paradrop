@@ -16,6 +16,15 @@ class Program
         if (args.Any(a => string.Equals(a, "--selftest", StringComparison.OrdinalIgnoreCase)))
             return Diagnostics.SelfTest.Run();
 
+        // 单实例：已有实例在运行时唤醒它的窗口后直接退出
+        using var guard = new Services.SingleInstanceGuard();
+        if (!guard.IsPrimary)
+        {
+            Services.SingleInstanceGuard.SignalPrimary();
+            return 0;
+        }
+
+        App.InstanceGuard = guard;
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
         return 0;
     }

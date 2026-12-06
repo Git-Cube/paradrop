@@ -12,10 +12,16 @@
 #   - 未签名的 .app 首次打开会被 Gatekeeper 拦截，用户需在「系统设置 > 隐私与安全性」放行，
 #     或手动执行：xattr -cr /Applications/Paradrop.app
 #   - 正式分发建议用 Apple Developer ID 签名并公证（见 README）
+#
+# 改名：设环境变量 APP_NAME（默认 Paradrop），会同时改 .app 目录名、dmg 文件名，
+#       并把 Info.plist 里的 CFBundleName / CFBundleDisplayName / CFBundleExecutable 一并改成它：
+#   APP_NAME=AirBridge ./installer/macos/build-app.sh
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+
+APP_NAME="${APP_NAME:-Paradrop}"
 
 RID="${1:-osx-arm64}"
 case "$RID" in
@@ -29,7 +35,7 @@ VERSION="${VERSION:-1.0.0}"
 
 PUBLISH_DIR="$REPO_ROOT/bin/Release/net10.0/$RID/publish"
 DIST="$REPO_ROOT/dist"
-APP="$DIST/Paradrop.app"
+APP="$DIST/$APP_NAME.app"
 
 echo "==> 发布 $RID（版本 $VERSION）"
 dotnet publish "$REPO_ROOT/paradrop.csproj" -c Release -r "$RID" \
@@ -38,12 +44,13 @@ dotnet publish "$REPO_ROOT/paradrop.csproj" -c Release -r "$RID" \
 
 [ -f "$PUBLISH_DIR/paradrop" ] || { echo "未找到 $PUBLISH_DIR/paradrop" >&2; exit 1; }
 
-echo "==> 组装 Paradrop.app"
+echo "==> 组装 $APP_NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-install -m 0755 "$PUBLISH_DIR/paradrop" "$APP/Contents/MacOS/Paradrop"
+install -m 0755 "$PUBLISH_DIR/paradrop" "$APP/Contents/MacOS/$APP_NAME"
 install -m 0644 "$SCRIPT_DIR/paradrop.icns" "$APP/Contents/Resources/paradrop.icns"
-sed "s/__VERSION__/$VERSION/g" "$SCRIPT_DIR/Info.plist" > "$APP/Contents/Info.plist"
+sed -e "s/__VERSION__/$VERSION/g" -e "s|<string>Paradrop</string>|<string>$APP_NAME</string>|g" \
+    "$SCRIPT_DIR/Info.plist" > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 # 去掉扩展隔离属性；有签名证书时可换成正式签名
@@ -52,7 +59,7 @@ codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "（无 codesign
 
 if [ "${SKIP_DMG:-0}" != "1" ]; then
     echo "==> 打包 dmg"
-    DMG="$DIST/Paradrop-${VERSION}-${ARCH_LABEL}.dmg"
+    DMG="$DIST/$APP_NAME-${VERSION}-${ARCH_LABEL}.dmg"
     rm -f "$DMG"
     hdiutil create -volname "Paradrop" -srcfolder "$APP" -ov -quiet -format UDZO "$DMG"
     echo "完成：$DMG"

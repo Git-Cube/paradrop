@@ -11,7 +11,7 @@
         MinWidth="660" MinHeight="460"
         Icon="/Assets/appicon.png"
         Background="{DynamicResource WindowBackgroundBrush}"
-        Title="{DynamicResource Str.AppTitle}">
+        Title="{Binding WindowTitle}">
 
     <Grid RowDefinitions="Auto,*">
 
@@ -169,7 +169,8 @@
                     <Grid Grid.Row="1">
                         <ScrollViewer Name="ChatScroll"
                                       Padding="16,10"
-                                      VerticalScrollBarVisibility="Auto">
+                                      VerticalScrollBarVisibility="Auto"
+                                      AllowAutoHide="False">
                             <ItemsControl ItemsSource="{Binding Messages}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="vm:ChatMessage">
@@ -288,6 +289,10 @@
                                         FontSize="12"
                                         Padding="10,4"
                                         Click="PickFiles_Click" />
+                                <Button Content="{DynamicResource Str.SendFolder}"
+                                        FontSize="12"
+                                        Padding="10,4"
+                                        Click="PickFolder_Click" />
                                 <TextBlock Text="{DynamicResource Str.DragHint}"
                                            FontSize="11"
                                            Classes="subtle"
@@ -372,11 +377,16 @@
                         </StackPanel>
                     </StackPanel>
 
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                        <Button Content="{DynamicResource Str.Close}"
+                    <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
+                        <TextBlock Text="{Binding VersionText}"
+                                   FontSize="11"
+                                   Classes="subtle"
+                                   VerticalAlignment="Center" />
+                        <Button Grid.Column="1"
+                                Content="{DynamicResource Str.Close}"
                                 Padding="20,5"
                                 Command="{Binding CloseSettingsCommand}" />
-                    </StackPanel>
+                    </Grid>
                 </StackPanel>
             </Border>
         </Grid>
@@ -395,7 +405,9 @@
                                FontSize="15"
                                FontWeight="SemiBold" />
                     <TextBlock Text="{Binding ConfirmSendMessage}" TextWrapping="Wrap" />
-                    <ScrollViewer MaxHeight="140" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer MaxHeight="140"
+                                  VerticalScrollBarVisibility="Auto"
+                                  AllowAutoHide="False">
                         <TextBlock Text="{Binding ConfirmFileList}"
                                    Classes="subtle"
                                    FontSize="11"
@@ -457,7 +469,9 @@
                                FontWeight="SemiBold" />
 
                     <Grid Grid.Row="1" Margin="0,12,0,12">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <!-- AllowAutoHide=False：滚动条占用独立宽度，不再浮在内容上层 -->
+                        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                      AllowAutoHide="False">
                             <ItemsControl ItemsSource="{Binding HistoryItems}">
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate x:DataType="vm:HistoryItemViewModel">

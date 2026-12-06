@@ -74,6 +74,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// <summary>本机实例 ID（持久化），同时用于 UDP 信标与传输头，便于对端把消息归到正确的会话。</summary>
     public string LocalId { get; }
 
+    /// <summary>程序版本（取自程序集版本，即 csproj 的 &lt;Version&gt;）。</summary>
+    public static string AppVersion { get; } = ResolveVersion();
+
+    private static string ResolveVersion()
+    {
+        var version = typeof(MainViewModel).Assembly.GetName().Version;
+        if (version is null)
+            return "1.0.0";
+
+        return version.Revision > 0 ? version.ToString() : version.ToString(3);
+    }
+
+    /// <summary>设置浮层底部显示的版本文本。</summary>
+    public string VersionText => Loc.F("Str.VersionFormat", AppVersion);
+
+    /// <summary>窗口标题（带版本号）。</summary>
+    public string WindowTitle => $"{Loc.T("Str.AppTitle")}  v{AppVersion}";
+
     public ObservableCollection<PeerItem> Peers { get; } = new();
 
     /// <summary>当前选中设备的会话消息。</summary>
@@ -189,9 +207,19 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set => SetProperty(ref _isConfirmSendOpen, value);
     }
 
-    public string ConfirmSendMessage => Loc.F("Str.ConfirmSendFiles", _pendingSendFiles.Count, SelectedPeer?.Name ?? string.Empty);
+    public string ConfirmSendMessage => Loc.F("Str.ConfirmSendItems", _pendingSendFiles.Count, SelectedPeer?.Name ?? string.Empty);
 
-    public string ConfirmFileList => string.Join(Environment.NewLine, _pendingSendFiles.Select(Path.GetFileName));
+    public string ConfirmFileList => string.Join(Environment.NewLine, _pendingSendFiles.Select(DescribePendingItem));
+
+    /// <summary>确认浮层里的一行：文件夹会在名字后标注。</summary>
+    private static string DescribePendingItem(string path)
+    {
+        if (!Directory.Exists(path))
+            return Path.GetFileName(path);
+
+        var name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        return name + Loc.T("Str.FolderSuffix");
+    }
 
     private bool _isSettingsOpen;
 
@@ -364,6 +392,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(OnlineDevicesTitle));
         OnPropertyChanged(nameof(SelectAllButtonText));
         OnPropertyChanged(nameof(LanguageIndex));
+        OnPropertyChanged(nameof(VersionText));
+        OnPropertyChanged(nameof(WindowTitle));
     }
 
     public string TextToSend
@@ -480,13 +510,18 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             return text;
         }
 
-        var file = ChatMessage.CreateFile(record.IsOutgoing, record.FileName ?? string.Empty, record.Size, time);
+        var file = record.IsFolder
+            ? ChatMessage.CreateFolder(record.IsOutgoing, record.FileName ?? string.Empty, record.Size, time)
+            : ChatMessage.CreateFile(record.IsOutgoing, record.FileName ?? string.Empty, record.Size, time);
         if (record.IsOutgoing)
             file.LocalPath = record.Path;
         else
             file.SavedPath = record.Path;
 
-        file.Complete(Loc.T(record.IsOutgoing ? "Str.FileSent" : "Str.FileReceived"));
+        var completedKey = record.IsFolder
+            ? (record.IsOutgoing ? "Str.FolderSent" : "Str.FolderReceived")
+            : (record.IsOutgoing ? "Str.FileSent" : "Str.FileReceived");
+        file.Complete(Loc.T(completedKey));
         return file;
     }
 
@@ -515,11 +550,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     {
         Dispatcher.UIThread.Post(() =>
         {
-            // 文本消息在 Completed 事件里一次性添加；文件先建消息以便展示进度。
+            // 文本消息在 Completed 事件里一次性添加；文件/文件夹先建消息以便展示进度。
             if (e.IsText)
                 return;
 
-            var message = ChatMessage.CreateFile(false, e.FileName ?? Loc.T("Str.UnnamedFile"), e.Size);
+            var message = e.IsFolder
+                ? ChatMessage.CreateFolder(false, e.FileName ?? Loc.T("Str.UnnamedFolder"), e.Size)
+                : ChatMessage.CreateFile(false, e.FileName ?? Loc.T("Str.UnnamedFile"), e.Size);
             AddMessage(e.SenderId, message);
             _pendingFiles[e.Id] = (e.SenderId, message);
         });
@@ -570,11 +607,12 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             }
 
             pending.Message.SavedPath = e.SavedPath;
-            pending.Message.Complete(Loc.T("Str.FileReceived"));
+            pending.Message.Complete(Loc.T(pending.Message.IsFolder ? "Str.FolderReceived" : "Str.FileReceived"));
             AddHistory(new HistoryRecord
             {
                 PeerId = pending.PeerId,
                 PeerName = e.Sender,
+                IsFolder = pending.Message.IsFolder,
                 FileName = e.FileName,
                 Size = e.Size,
                 Path = e.SavedPath,
@@ -650,7 +688,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         IsConfirmSendOpen = false;
     }
 
-    /// <summary>把一组本地文件依次发送给当前选中的设备。</summary>
+    /// <summary>把一组本地路径依次发送给当前选中的设备；目录按文件夹传输，其余按文件传输。</summary>
     public async Task SendFilesAsync(IReadOnlyList<string> paths)
     {
         if (paths.Count == 0)
@@ -662,49 +700,106 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         foreach (var path in paths)
         {
-            var info = new FileInfo(path);
-            if (!info.Exists)
-                continue;
+            if (Directory.Exists(path))
+                await SendFolderAsync(peer, path);
+            else if (File.Exists(path))
+                await SendFileAsync(peer, path);
+        }
+    }
 
-            var message = ChatMessage.CreateFile(true, info.Name, info.Length);
-            message.LocalPath = path;
-            message.Status = Loc.T("Str.FileSending");
-            AddMessage(peer.Id, message);
+    private async Task SendFileAsync(Peer peer, string path)
+    {
+        var info = new FileInfo(path);
 
-            try
+        var message = ChatMessage.CreateFile(true, info.Name, info.Length);
+        message.LocalPath = path;
+        message.Status = Loc.T("Str.FileSending");
+        AddMessage(peer.Id, message);
+
+        try
+        {
+            var outcome = await TransferClient.SendFileAsync(
+                peer,
+                path,
+                DeviceName,
+                LocalId,
+                progress => Dispatcher.UIThread.Post(
+                    () => message.Progress = Math.Clamp(progress * 100, 0, 100)),
+                default);
+
+            if (outcome.Success)
             {
-                var outcome = await TransferClient.SendFileAsync(
-                    peer,
-                    path,
-                    DeviceName,
-                    LocalId,
-                    progress => Dispatcher.UIThread.Post(
-                        () => message.Progress = Math.Clamp(progress * 100, 0, 100)),
-                    default);
-
-                if (outcome.Success)
+                message.Complete(Loc.T("Str.FileSent"));
+                AddHistory(new HistoryRecord
                 {
-                    message.Complete(Loc.T("Str.FileSent"));
-                    AddHistory(new HistoryRecord
-                    {
-                        PeerId = peer.Id,
-                        PeerName = peer.Name,
-                        IsOutgoing = true,
-                        FileName = info.Name,
-                        Size = info.Length,
-                        Path = path,
-                        TimestampUtc = DateTime.UtcNow,
-                    });
-                }
-                else
-                {
-                    message.Fail(outcome.Error ?? Loc.T("Str.PeerRefused"));
-                }
+                    PeerId = peer.Id,
+                    PeerName = peer.Name,
+                    IsOutgoing = true,
+                    FileName = info.Name,
+                    Size = info.Length,
+                    Path = path,
+                    TimestampUtc = DateTime.UtcNow,
+                });
             }
-            catch (Exception ex)
+            else
             {
-                message.Fail(ex.Message);
+                message.Fail(outcome.Error ?? Loc.T("Str.PeerRefused"));
             }
+        }
+        catch (Exception ex)
+        {
+            message.Fail(ex.Message);
+        }
+    }
+
+    private async Task SendFolderAsync(Peer peer, string path)
+    {
+        var info = new DirectoryInfo(path);
+        var message = ChatMessage.CreateFolder(true, info.Name, 0);
+        message.LocalPath = path;
+        message.Status = Loc.T("Str.FolderSending");
+        AddMessage(peer.Id, message);
+
+        long totalBytes = 0;
+        try
+        {
+            var outcome = await TransferClient.SendFolderAsync(
+                peer,
+                path,
+                DeviceName,
+                LocalId,
+                total => Dispatcher.UIThread.Post(() =>
+                {
+                    totalBytes = total;
+                    message.SizeText = FormatSize(total);
+                }),
+                progress => Dispatcher.UIThread.Post(
+                    () => message.Progress = Math.Clamp(progress * 100, 0, 100)),
+                default);
+
+            if (outcome.Success)
+            {
+                message.Complete(Loc.T("Str.FolderSent"));
+                AddHistory(new HistoryRecord
+                {
+                    PeerId = peer.Id,
+                    PeerName = peer.Name,
+                    IsOutgoing = true,
+                    IsFolder = true,
+                    FileName = info.Name,
+                    Size = totalBytes,
+                    Path = path,
+                    TimestampUtc = DateTime.UtcNow,
+                });
+            }
+            else
+            {
+                message.Fail(outcome.Error ?? Loc.T("Str.PeerRefused"));
+            }
+        }
+        catch (Exception ex)
+        {
+            message.Fail(ex.Message);
         }
     }
 
@@ -744,11 +839,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>在文件管理器中定位文件；文件已被删除时只提示，不打开目录。</summary>
+    /// <summary>在文件管理器中定位文件 / 文件夹；目标已不存在时只提示，不打开目录。</summary>
     public void OpenFileLocation(string path)
     {
         try
         {
+            if (Directory.Exists(path))
+            {
+                if (OperatingSystem.IsWindows())
+                    Process.Start(new ProcessStartInfo("explorer.exe", $"\"{path}\"") { UseShellExecute = true });
+                else
+                    Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                return;
+            }
+
             if (!File.Exists(path))
             {
                 Debug.WriteLine("File no longer exists: " + path);

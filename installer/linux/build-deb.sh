@@ -2,24 +2,32 @@
 # 构建 Paradrop 的 Debian / Ubuntu 安装包（.deb）
 #
 # 用法（在 Linux 上执行，或在 Windows 的 WSL 里执行）：
-#   ./installer/linux/build-deb.sh              # 按本机架构（x86_64 -> amd64，aarch64 -> arm64）
-#   ./installer/linux/build-deb.sh amd64        # 指定 x64
+#   ./installer/linux/build-deb.sh              # 按本机架构（x86_64 -> x64，aarch64 -> arm64）
+#   ./installer/linux/build-deb.sh x64          # 指定 x64（也接受 amd64 作为别名）
 #   ./installer/linux/build-deb.sh arm64        # 指定 ARM64（如树莓派 / ARM 服务器）
 #   ./installer/linux/build-deb.sh all          # 两种架构各打一个
 #   VERSION=1.0.1 ./installer/linux/build-deb.sh
 #   SKIP_PUBLISH=1 ./installer/linux/build-deb.sh all   # 已发布过，只重新打包
 #
-# 产物：dist/paradrop_<版本>_amd64.deb、dist/paradrop_<版本>_arm64.deb
+# 产物：dist/<APP_NAME>_<版本>_x64.deb、dist/<APP_NAME>_<版本>_arm64.deb
+# 注意：文件名用 x64，但 deb 控制信息里的 Architecture 必须是 dpkg 的架构名（amd64 / arm64），
+#       否则 `dpkg -i` / `apt install` 会拒装。
+#
 # 依赖：dotnet SDK 10、dpkg-deb（dpkg-dev 包）
+#
+# 改名：设环境变量 APP_NAME（同时用作 .deb 的 Package 名与文件名前缀，需小写、无空格），例如：
+#   APP_NAME=airbridge bash installer/linux/build-deb.sh all
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 DIST="$REPO_ROOT/dist"
 
+APP_NAME="${APP_NAME:-paradrop}"
+
 detect_host_arch() {
     case "$(uname -m)" in
-        x86_64 | amd64) echo amd64 ;;
+        x86_64 | amd64) echo x64 ;;
         aarch64 | arm64) echo arm64 ;;
         *) echo unknown ;;
     esac
@@ -30,23 +38,24 @@ case "$ARG" in
     host | auto | "")
         HOST_ARCH="$(detect_host_arch)"
         if [ "$HOST_ARCH" = "unknown" ]; then
-            echo "无法识别本机架构（$(uname -m)），请显式指定 amd64 或 arm64" >&2
+            echo "无法识别本机架构（$(uname -m)），请显式指定 x64 或 arm64" >&2
             exit 1
         fi
         ARCH_LIST="$HOST_ARCH"
         ;;
-    all) ARCH_LIST="amd64 arm64" ;;
-    amd64 | arm64) ARCH_LIST="$ARG" ;;
+    all) ARCH_LIST="x64 arm64" ;;
+    amd64 | x64) ARCH_LIST="x64" ;;
+    arm64) ARCH_LIST="arm64" ;;
     *)
-        echo "不支持的架构：$ARG（可用 amd64 / arm64 / all，留空则按本机架构）" >&2
+        echo "不支持的架构：$ARG（可用 x64 / arm64 / all，留空则按本机架构）" >&2
         exit 1
         ;;
-esac
+    esac
 
 case "$ARCH_LIST" in
-    amd64) echo "==> 目标架构：amd64（linux-x64）" ;;
+    x64) echo "==> 目标架构：x64（linux-x64，deb 架构名 amd64）" ;;
     arm64) echo "==> 目标架构：arm64（linux-arm64）" ;;
-    *) echo "==> 目标架构：amd64 + arm64" ;;
+    *) echo "==> 目标架构：x64 + arm64" ;;
 esac
 
 VERSION="${VERSION:-$(grep -oPm1 '(?<=<Version>)[^<]+' "$REPO_ROOT/paradrop.csproj")}"
@@ -55,17 +64,17 @@ echo "==> 版本：$VERSION"
 
 build_one() {
     local arch="$1"
-    local rid
+    local rid deb_arch
     case "$arch" in
-        amd64) rid="linux-x64" ;;
-        arm64) rid="linux-arm64" ;;
+        x64) rid="linux-x64"; deb_arch="amd64" ;;
+        arm64) rid="linux-arm64"; deb_arch="arm64" ;;
         *) echo "内部错误：未知架构 $arch" >&2; exit 1 ;;
     esac
 
     local publish_dir="$REPO_ROOT/bin/Release/net10.0/$rid/publish"
     # 临时目录放在本地文件系统（/tmp）：Windows 盘挂载（/mnt/*）不支持 Unix 权限，
     # dpkg-deb 会因 DEBIAN 目录权限变成 777 而报错。
-    local stage="${TMPDIR:-/tmp}/paradrop-deb/paradrop_${VERSION}_${arch}"
+    local stage="${TMPDIR:-/tmp}/${APP_NAME}-deb/${APP_NAME}_${VERSION}_${arch}"
 
     echo
     echo "=== [$arch] 发布 $rid"
@@ -106,11 +115,11 @@ build_one() {
     installed_size=$(du -sk --exclude=DEBIAN "$stage" | cut -f1)
 
     cat > "$stage/DEBIAN/control" <<EOF
-Package: paradrop
+Package: $APP_NAME
 Version: $VERSION
 Section: net
 Priority: optional
-Architecture: $arch
+Architecture: $deb_arch
 Installed-Size: $installed_size
 Maintainer: Paradrop <paradrop@example.com>
 Homepage: https://github.com/paradrop/paradrop
@@ -150,7 +159,7 @@ EOF
 
     echo "=== [$arch] 打包"
     mkdir -p "$DIST"
-    local out="$DIST/paradrop_${VERSION}_${arch}.deb"
+    local out="$DIST/${APP_NAME}_${VERSION}_${arch}.deb"
     rm -f "$out"
     dpkg-deb --build --root-owner-group "$stage" "$out" >/dev/null
     rm -rf "$(dirname "$stage")"
@@ -163,5 +172,5 @@ for arch in $ARCH_LIST; do
 done
 
 echo
-echo "安装：sudo apt install $DIST/paradrop_${VERSION}_<架构>.deb"
-echo "卸载：sudo apt remove paradrop"
+echo "安装：sudo apt install $DIST/${APP_NAME}_${VERSION}_<x64|arm64>.deb"
+echo "卸载：sudo apt remove $APP_NAME"

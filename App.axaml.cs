@@ -7,6 +7,9 @@ namespace paradrop;
 
 public partial class App : Application
 {
+    /// <summary>单实例守卫（由 <see cref="Program"/> 在启动时创建）。</summary>
+    public static SingleInstanceGuard? InstanceGuard { get; set; }
+
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);

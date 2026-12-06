@@ -5,7 +5,7 @@ using paradrop.Services;
 
 namespace paradrop.ViewModels;
 
-/// <summary>会话中的一条消息（文本或文件）。</summary>
+/// <summary>会话中的一条消息（文本 / 文件 / 文件夹）。</summary>
 public sealed class ChatMessage : ObservableObject
 {
     private double _progress;
@@ -14,28 +14,44 @@ public sealed class ChatMessage : ObservableObject
     private bool _isFailed;
     private string? _savedPath;
     private string? _localPath;
+    private string _sizeText = string.Empty;
 
-    private ChatMessage(bool isOutgoing, bool isFile, DateTime? timestamp = null)
+    private ChatMessage(bool isOutgoing, bool isFile, bool isFolder, DateTime? timestamp = null)
     {
         IsOutgoing = isOutgoing;
         IsFile = isFile;
+        IsFolder = isFolder;
         TimeText = (timestamp ?? DateTime.Now).ToString("HH:mm");
-        _status = isFile ? (isOutgoing ? Loc.T("Str.FileWaiting") : Loc.T("Str.FileReceiving")) : string.Empty;
+        _status = !isFile
+            ? string.Empty
+            : isFolder
+                ? (isOutgoing ? Loc.T("Str.FolderWaiting") : Loc.T("Str.FolderReceiving"))
+                : (isOutgoing ? Loc.T("Str.FileWaiting") : Loc.T("Str.FileReceiving"));
     }
 
     public static ChatMessage CreateText(bool isOutgoing, string text, DateTime? timestamp = null)
-        => new(isOutgoing, false, timestamp) { Text = text };
+        => new(isOutgoing, false, false, timestamp) { Text = text };
 
     public static ChatMessage CreateFile(bool isOutgoing, string fileName, long size, DateTime? timestamp = null)
-        => new(isOutgoing, true, timestamp) { FileName = fileName, SizeText = MainViewModel.FormatSize(size) };
+        => new(isOutgoing, true, false, timestamp) { FileName = fileName, SizeText = MainViewModel.FormatSize(size) };
+
+    public static ChatMessage CreateFolder(bool isOutgoing, string folderName, long size, DateTime? timestamp = null)
+        => new(isOutgoing, true, true, timestamp) { FileName = folderName, SizeText = MainViewModel.FormatSize(size) };
 
     public bool IsOutgoing { get; }
 
     public bool IsFile { get; }
 
+    /// <summary>是否为文件夹消息（仍按文件卡片渲染）。</summary>
+    public bool IsFolder { get; }
+
     public bool IsText => !IsFile;
 
-    public string TypeText => IsText ? Loc.T("Str.TypeText") : Loc.T("Str.TypeFile");
+    public string TypeText => IsText
+        ? Loc.T("Str.TypeText")
+        : IsFolder
+            ? Loc.T("Str.TypeFolder")
+            : Loc.T("Str.TypeFile");
 
     /// <summary>气泡首行右侧的状态符号：✔ 完成 / ✖ 失败 / ⋯ 进行中。</summary>
     public string StatusGlyph => IsFailed ? "✖" : IsCompleted ? "✔" : "⋯";
@@ -48,7 +64,12 @@ public sealed class ChatMessage : ObservableObject
 
     public string FileName { get; init; } = string.Empty;
 
-    public string SizeText { get; init; } = string.Empty;
+    /// <summary>大小文本（文件夹在枚举完目录后才知道总大小，可再次赋值）。</summary>
+    public string SizeText
+    {
+        get => _sizeText;
+        set => SetProperty(ref _sizeText, value);
+    }
 
     public string? SavedPath
     {

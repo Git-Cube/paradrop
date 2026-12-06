@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
@@ -129,5 +130,84 @@ internal static class StreamUtil
             if (!File.Exists(candidate))
                 return candidate;
         }
+    }
+
+    /// <summary>若同名目录已存在，则生成 "名称 (1)" 形式的唯一目录路径。</summary>
+    public static string GetUniqueDirectory(string parent, string name)
+    {
+        var path = Path.Combine(parent, name);
+        if (!Directory.Exists(path))
+            return path;
+
+        for (var i = 1; ; i++)
+        {
+            var candidate = Path.Combine(parent, $"{name} ({i})");
+            if (!Directory.Exists(candidate))
+                return candidate;
+        }
+    }
+
+    /// <summary>
+    /// 把对端传来的相对路径清洗为安全的本地相对路径；含 "." / ".." / 盘符等可疑片段时返回 null，
+    /// 用于防止路径穿越。分隔符统一按 '/' 与 '\' 切分。
+    /// </summary>
+    public static string? SanitizeRelativePath(string? relative)
+    {
+        if (string.IsNullOrWhiteSpace(relative))
+            return null;
+
+        var segments = relative.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+            return null;
+
+        var parts = new string[segments.Length];
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var segment = segments[i].Trim();
+            if (segment is "" or "." or "..")
+                return null;
+            if (segment.Contains(':'))
+                return null;
+
+            parts[i] = SanitizeFileName(segment);
+        }
+
+        return Path.Combine(parts);
+    }
+
+    // ---- 文件夹传输的分帧读写（统一小端序）----
+
+    /// <summary>写入一个 int32（小端序）。</summary>
+    public static async Task WriteInt32Async(Stream stream, int value, CancellationToken ct)
+    {
+        var buffer = new byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(buffer, value);
+        await stream.WriteAsync(buffer, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>写入一个 int64（小端序）。</summary>
+    public static async Task WriteInt64Async(Stream stream, long value, CancellationToken ct)
+    {
+        var buffer = new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(buffer, value);
+        await stream.WriteAsync(buffer, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>读取一个 int32（小端序）；连接提前结束时返回 null。</summary>
+    public static async Task<int?> ReadInt32Async(Stream stream, CancellationToken ct)
+    {
+        var buffer = new byte[4];
+        if (!await ReadExactAsync(stream, buffer, ct).ConfigureAwait(false))
+            return null;
+        return BinaryPrimitives.ReadInt32LittleEndian(buffer);
+    }
+
+    /// <summary>读取一个 int64（小端序）；连接提前结束时返回 null。</summary>
+    public static async Task<long?> ReadInt64Async(Stream stream, CancellationToken ct)
+    {
+        var buffer = new byte[8];
+        if (!await ReadExactAsync(stream, buffer, ct).ConfigureAwait(false))
+            return null;
+        return BinaryPrimitives.ReadInt64LittleEndian(buffer);
     }
 }

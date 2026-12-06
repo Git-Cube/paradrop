@@ -5,19 +5,30 @@
 
 .DESCRIPTION
     1. dotnet publish 生成单文件 exe
-    2. 调用 ISCC.exe 编译 installer\windows\paradrop.iss -> dist\Paradrop-<版本>-win-x64-Setup.exe
+    2. 调用 ISCC.exe 编译 installer\windows\paradrop.iss -> dist\<AppName>_<版本>_win_x64_Setup.exe
 
     需要先安装 Inno Setup 6.3+：
         winget install -e --id JRSoftware.InnoSetup
     或从 https://jrsoftware.org/isdl.php 下载安装。
 
+.PARAMETER AppName
+    安装包显示名（也是安装目录、快捷方式名与安装包文件名前缀），默认取 .iss 里的 Paradrop。
+
+.PARAMETER DefaultDir
+    安装向导里的默认安装目录（需是完整的 Inno 目标，不能只写子目录名）。
+    不传则用 {autopf}\<AppName>，即 C:\Program Files\<AppName>。
+
 .EXAMPLE
     .\installer\windows\build-setup.ps1
     .\installer\windows\build-setup.ps1 -SkipPublish        # 已发布过，只重新打安装包
-    .\installer\windows\build-setup.ps1 -Version 1.0.1      # 临时指定版本号
+    .\installer\windows\build-setup.ps1 -Version 1.1.1      # 临时指定版本号
+    .\installer\windows\build-setup.ps1 -AppName AirBridge  # 改产品名/安装包文件名
+    .\installer\windows\build-setup.ps1 -DefaultDir "{autopf}\MyVendor\Paradrop"
 #>
 param(
     [string]$Version,
+    [string]$AppName,
+    [string]$DefaultDir,
     [switch]$SkipPublish
 )
 
@@ -34,7 +45,8 @@ if (-not $Version) {
     $Version = $xml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
     if (-not $Version) { $Version = '1.0.0' }
 }
-Write-Host "版本号: $Version" -ForegroundColor Cyan
+if (-not $AppName) { $AppName = 'Paradrop' }
+Write-Host "版本号: $Version，产品名: $AppName" -ForegroundColor Cyan
 
 # 1) 发布
 if (-not $SkipPublish) {
@@ -70,10 +82,22 @@ if (-not $iscc) {
 
 # 3) 编译安装包
 if (-not (Test-Path $dist)) { New-Item -ItemType Directory -Path $dist -Force | Out-Null }
+# 注意：PowerShell 里下划线是合法变量字符，"$AppName_$Version" 会被当成变量 $AppName_，必须用 ${}
+$setupName = "${AppName}_${Version}_win_x64_Setup.exe"
 Write-Host "编译安装包 ($iscc) ..." -ForegroundColor Cyan
-& $iscc "/DMyAppVersion=$Version" "/DMyOutputDir=$dist" $iss
+
+$defines = @("/DMyAppVersion=$Version", "/DMyAppName=$AppName", "/DMyOutputDir=$dist")
+if ($DefaultDir) {
+    $defines += "/DMyDefaultDirName=$DefaultDir"
+    Write-Host "默认安装目录: $DefaultDir" -ForegroundColor Cyan
+}
+else {
+    Write-Host "默认安装目录: {autopf}\$AppName（未指定 -DefaultDir）" -ForegroundColor DarkGray
+}
+
+& $iscc @defines $iss
 if ($LASTEXITCODE -ne 0) { throw "ISCC 编译失败（$LASTEXITCODE）" }
 
-$setup = Get-ChildItem $dist -Filter "Paradrop-$Version-win-x64-Setup.exe" | Select-Object -First 1
-if (-not $setup) { throw "未生成安装包，请检查 ISCC 输出" }
+$setup = Get-ChildItem $dist -Filter $setupName | Select-Object -First 1
+if (-not $setup) { throw "未生成 $setupName，请检查 ISCC 输出" }
 Write-Host ("`n安装包: {0} ({1:N1} MB)" -f $setup.FullName, ($setup.Length / 1MB)) -ForegroundColor Green

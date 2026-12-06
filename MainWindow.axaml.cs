@@ -27,6 +27,29 @@ public partial class MainWindow : Window
         MessageBox.AddHandler(KeyDownEvent, MessageTextBox_KeyDown, RoutingStrategies.Tunnel);
 
         _viewModel.ScrollToEndRequested += OnScrollToEndRequested;
+
+        // 单实例：响应第二个实例的唤醒请求，把窗口调到前台
+        if (App.InstanceGuard is { } guard)
+        {
+            guard.StartListening();
+            guard.ActivationRequested += OnActivationRequested;
+        }
+    }
+
+    private void OnActivationRequested()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+
+            Show();
+            Activate();
+
+            // 部分窗口管理器不会因 Activate 前置，借 Topmost 抖动强制置顶
+            Topmost = true;
+            Topmost = false;
+        });
     }
 
     protected override async void OnOpened(EventArgs e)
@@ -37,6 +60,9 @@ public partial class MainWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
+        if (App.InstanceGuard is { } guard)
+            guard.ActivationRequested -= OnActivationRequested;
+
         _viewModel.ScrollToEndRequested -= OnScrollToEndRequested;
         _viewModel.Dispose();
         base.OnClosed(e);
@@ -84,6 +110,24 @@ public partial class MainWindow : Window
         });
 
         var paths = files
+            .Select(item => item.TryGetLocalPath())
+            .Where(path => !string.IsNullOrEmpty(path))
+            .Select(path => path!)
+            .ToList();
+
+        if (paths.Count > 0)
+            _viewModel.RequestSendFiles(paths);
+    }
+
+    private async void PickFolder_Click(object? sender, RoutedEventArgs e)
+    {
+        var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+        {
+            Title = Services.Loc.T("Str.SelectFolderToSendTitle"),
+            AllowMultiple = true,
+        });
+
+        var paths = folders
             .Select(item => item.TryGetLocalPath())
             .Where(path => !string.IsNullOrEmpty(path))
             .Select(path => path!)

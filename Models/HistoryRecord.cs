@@ -11,6 +11,8 @@ public sealed class HistoryRecord
     public string PeerName { get; set; } = "";
     public bool IsOutgoing { get; set; }
     public bool IsText { get; set; }
+    /// <summary>是否为文件夹记录（FileName 为文件夹名，Path 为文件夹路径）。</summary>
+    public bool IsFolder { get; set; }
     public string? Text { get; set; }
     public string? FileName { get; set; }
     public long Size { get; set; }
