@@ -38,6 +38,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private string _toastText = string.Empty;
     private bool _isToastVisible;
     private DispatcherTimer? _toastTimer;
+    private List<NetworkAdapter> _networkAdapters = new();
+    private int _networkInterfaceIndex;
 
     public MainViewModel()
     {
@@ -59,7 +61,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         ClearCommand = new RelayCommand(RequestClearConversation, () => SelectedPeer is not null);
         ConfirmClearCommand = new RelayCommand(ClearConversation);
         CancelClearCommand = new RelayCommand(() => IsConfirmClearOpen = false);
-        OpenSettingsCommand = new RelayCommand(() => IsSettingsOpen = true);
+        OpenSettingsCommand = new RelayCommand(OpenSettings);
         CloseSettingsCommand = new RelayCommand(() => IsSettingsOpen = false);
         ConfirmSendCommand = new AsyncRelayCommand(ConfirmSendAsync);
         CancelSendCommand = new RelayCommand(CancelPendingSend);
@@ -68,6 +70,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         DeleteSelectedHistoryCommand = new RelayCommand(DeleteSelectedHistory);
         SelectAllHistoryCommand = new RelayCommand(ToggleSelectAllHistory);
 
+        ReloadNetworkInterfaces(notifyLost: false);
         Loc.LanguageChanged += OnLanguageChanged;
     }
 
@@ -382,6 +385,69 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set { if (value) ThemeIndex = 2; }
     }
 
+    /// <summary>「网络接口」下拉的选项：第一项固定是「自动」，后面是各块可用网卡。</summary>
+    public ObservableCollection<string> NetworkInterfaceOptions { get; } = new();
+
+    /// <summary>当前选中的网络接口序号：0 = 自动，i>0 = 第 i 块网卡。</summary>
+    public int NetworkInterfaceIndex
+    {
+        get => _networkInterfaceIndex;
+        set
+        {
+            if (value < 0 || _networkInterfaceIndex == value)
+                return;
+
+            _networkInterfaceIndex = value;
+            OnPropertyChanged();
+
+            var adapter = value > 0 && value - 1 < _networkAdapters.Count ? _networkAdapters[value - 1] : null;
+            var ip = adapter?.Ipv4 ?? string.Empty;
+            if (string.Equals(ip, _config.NetworkInterface, StringComparison.Ordinal))
+                return;
+
+            _config.NetworkInterface = ip;
+            ConfigStore.Save(_config);
+
+            if (adapter is null)
+                ShowToast(Loc.T("Str.NetworkAuto"));
+            else
+                ShowToast(Loc.F("Str.NetworkPinnedFormat", adapter.SubnetText));
+
+            RestartDiscovery();
+        }
+    }
+
+    /// <summary>重新枚举网卡并刷新下拉选项；保存的网卡不存在时回退到自动。</summary>
+    private void ReloadNetworkInterfaces(bool notifyLost)
+    {
+        _networkAdapters = NetworkInfo.GetAdapters(forceRefresh: true).ToList();
+
+        NetworkInterfaceOptions.Clear();
+        NetworkInterfaceOptions.Add(Loc.T("Str.NetworkAuto"));
+        foreach (var adapter in _networkAdapters)
+            NetworkInterfaceOptions.Add(adapter.DisplayName);
+
+        var index = _networkAdapters.FindIndex(a =>
+            string.Equals(a.Ipv4, _config.NetworkInterface, StringComparison.Ordinal));
+        if (index < 0 && !string.IsNullOrEmpty(_config.NetworkInterface))
+        {
+            // 之前选的网卡不在了（被禁用 / 换了网络）→ 回退自动
+            _config.NetworkInterface = string.Empty;
+            ConfigStore.Save(_config);
+            if (notifyLost)
+                ShowToast(Loc.T("Str.NetworkInterfaceLost"));
+        }
+
+        _networkInterfaceIndex = index + 1;
+        OnPropertyChanged(nameof(NetworkInterfaceIndex));
+    }
+
+    private void OpenSettings()
+    {
+        ReloadNetworkInterfaces(notifyLost: true);
+        IsSettingsOpen = true;
+    }
+
     private void OnLanguageChanged()
     {
         OnPropertyChanged(nameof(ChatTitle));
@@ -394,6 +460,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(LanguageIndex));
         OnPropertyChanged(nameof(VersionText));
         OnPropertyChanged(nameof(WindowTitle));
+        ReloadNetworkInterfaces(notifyLost: false);
     }
 
     public string TextToSend
@@ -433,22 +500,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _server.ReceiveCompleted += OnReceiveCompleted;
             _server.Start();
 
-            LocalAddress = $"{NetworkInfo.GetPrimaryIpv4()}:{_server.Port}";
-
-            try
-            {
-                _discovery = new DiscoveryService(_server.Port, DeviceName, LocalId);
-                _discovery.PeerUpdated += peer => Dispatcher.UIThread.Post(() => UpsertPeer(peer));
-                _discovery.PeerLost += peer => Dispatcher.UIThread.Post(() => RemovePeer(peer));
-                _discovery.Start();
-            }
-            catch (Exception ex)
-            {
-                _discovery?.Dispose();
-                _discovery = null;
-                Debug.WriteLine("LAN discovery unavailable: " + ex);
-                ShowToast($"{Loc.T("Str.DiscoveryFailed")}: {ex.Message}");
-            }
+            UpdateLocalAddress();
+            StartDiscovery();
         }
         catch (Exception ex)
         {
@@ -458,6 +511,85 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
         await Task.CompletedTask;
     }
+
+    private void StartDiscovery()
+    {
+        if (_server is null)
+            return;
+
+        try
+        {
+            _discovery = new DiscoveryService(_server.Port, DeviceName, LocalId, null, EffectiveInterfaceIp);
+            _discovery.PeerUpdated += peer => Dispatcher.UIThread.Post(() => UpsertPeer(peer));
+            _discovery.PeerLost += peer => Dispatcher.UIThread.Post(() => RemovePeer(peer));
+            _discovery.InterfaceLost += () => Dispatcher.UIThread.Post(OnInterfaceLost);
+            _discovery.Start();
+
+            // 候选发现端口全被系统保留时只能发不能收，提示用户
+            if (!_discovery.IsReceiving)
+            {
+                Debug.WriteLine("LAN discovery is send-only (all discovery ports blocked)");
+                ShowToast(Loc.T("Str.DiscoverySendOnly"), 6);
+            }
+        }
+        catch (Exception ex)
+        {
+            _discovery?.Dispose();
+            _discovery = null;
+            Debug.WriteLine("LAN discovery unavailable: " + ex);
+            ShowToast($"{Loc.T("Str.DiscoveryFailed")}: {ex.Message}");
+        }
+    }
+
+    private void DetachDiscovery()
+    {
+        _discovery?.Dispose();
+        _discovery = null;
+    }
+
+    /// <summary>切换网络接口后重建发现服务：清空旧列表，只在新选的局域网里重新搜索。</summary>
+    private void RestartDiscovery()
+    {
+        if (_server is null)
+            return;
+
+        DetachDiscovery();
+
+        _peerItems.Clear();
+        Peers.Clear();
+        SelectedPeer = null;
+        OnPropertyChanged(nameof(HasNoPeers));
+        OnPropertyChanged(nameof(OnlineDevicesTitle));
+
+        UpdateLocalAddress();
+        StartDiscovery();
+    }
+
+    /// <summary>指定的网卡消失了：切回自动并提示。</summary>
+    private void OnInterfaceLost()
+    {
+        _config.NetworkInterface = string.Empty;
+        ConfigStore.Save(_config);
+        ReloadNetworkInterfaces(notifyLost: false);
+        ShowToast(Loc.T("Str.NetworkInterfaceLost"));
+        RestartDiscovery();
+    }
+
+    private void UpdateLocalAddress()
+    {
+        // 选中的网卡已不存在时回落到默认出口网卡，避免顶栏停在旧地址上
+        var ip = NetworkInfo.FindAdapter(EffectiveInterfaceIp)?.Ipv4 ?? NetworkInfo.GetPrimaryIpv4();
+        LocalAddress = _server is null ? ip : $"{ip}:{_server.Port}";
+    }
+
+    /// <summary>
+    /// 当前实际使用的局域网（网卡 IPv4）：
+    /// 指定的网卡优先；否则（自动）跟随默认出口网卡——保证“本机地址”与设备列表始终在同一网段。
+    /// </summary>
+    private string EffectiveInterfaceIp
+        => !string.IsNullOrEmpty(_config.NetworkInterface)
+            ? _config.NetworkInterface
+            : NetworkInfo.GetPrimaryAdapter()?.Ipv4 ?? string.Empty;
 
     private void UpsertPeer(Peer peer)
     {

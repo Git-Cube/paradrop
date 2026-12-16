@@ -6,8 +6,14 @@ internal static class Protocol
     /// <summary>连接开头的魔数，用于快速识别非本程序的数据。</summary>
     public const string Magic = "PDP1";
 
-    /// <summary>UDP 设备发现端口。</summary>
+    /// <summary>UDP 设备发现首选端口。</summary>
     public const int DiscoveryPort = 48565;
+
+    /// <summary>
+    /// UDP 设备发现的候选端口：首选 48565；若被系统整段保留（Hyper-V / WSL / Docker 的端口排除段），
+    /// 依次退让到后面的端口。信标会发往全部候选端口，因此两端绑定在不同候选端口时也能互相发现。
+    /// </summary>
+    public static readonly int[] DiscoveryPorts = { 48565, 48575, 48585, 49565 };
 
     /// <summary>文件/文本接收端口的尝试范围。</summary>
     public const int FirstTransferPort = 48600;

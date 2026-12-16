@@ -20,6 +20,12 @@ public sealed class AppConfig
     /// <summary>主题：Default（跟随系统）/ Light / Dark。</summary>
     public string Theme { get; set; } = "Default";
 
+    /// <summary>
+    /// 通信所在的局域网（本机某块网卡的 IPv4）；空字符串表示自动（全部网卡）。
+    /// 指定后只在该网卡的网段内发现与通信。
+    /// </summary>
+    public string NetworkInterface { get; set; } = "";
+
     public static string DefaultReceiveDirectory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "Paradrop");
 }
@@ -47,6 +53,7 @@ public static class ConfigStore
                         : config.ReceiveDirectory;
                     config.Language = Loc.Normalize(config.Language);
                     config.Theme = ThemeService.Normalize(config.Theme);
+                    config.NetworkInterface = config.NetworkInterface?.Trim() ?? "";
                     EnsureDeviceId(config);
                     return config;
                 }

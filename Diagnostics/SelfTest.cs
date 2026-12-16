@@ -161,7 +161,68 @@ public static class SelfTest
             var discoveredPeer = await WithTimeoutAsync(discovered.Task, TimeSpan.FromSeconds(5), "等待 UDP 发现超时");
             Assert(discoveredPeer.Name == "fake-peer", "UDP 发现解析出的设备名正确");
             Assert(discoveredPeer.Port == 48600, "UDP 发现解析出的端口正确");
+
+            // 6. 发现端口候选：指定端口应被采纳；广播目标应覆盖全部候选端口
+            Assert(discovery.ListeningPort == discoveryPort, "发现服务绑定到指定端口");
+            Assert(discovery.IsReceiving, "发现服务处于可接收状态");
+
+            var candidatePorts = Protocol.DiscoveryPorts;
+            var targets = DiscoveryService.BuildBroadcastTargets(candidatePorts);
+            Assert(targets.Count >= candidatePorts.Length, "广播目标包含全部候选端口");
+            Assert(candidatePorts.All(port => targets.Any(t => t.Port == port)), "每个候选端口都有对应的广播目标");
+            Assert(targets.Any(t => t.Address.Equals(IPAddress.Broadcast)), "广播目标包含全网广播地址");
+
+            // 7. 网卡 / 网段判断（用合成网卡，结果与真实环境无关）
+            var synthetic = new NetworkAdapter("test", "以太网", "192.168.1.5", "255.255.255.0");
+            Assert(synthetic.Contains("192.168.1.9"), "同网段地址判定为同一局域网");
+            Assert(!synthetic.Contains("192.168.2.9"), "不同网段地址被排除");
+            Assert(synthetic.SubnetText == "192.168.1.0/24", "网段文本计算正确");
+
+            var pinnedTargets = DiscoveryService.BuildPinnedTargets(synthetic, new[] { 48565, 48575 });
+            Assert(pinnedTargets.Count == 4, "指定网卡时同时发定向广播与全网广播");
+            Assert(pinnedTargets.Count(t => t.Address.ToString() == "192.168.1.255") == 2,
+                "定向广播覆盖全部候选端口");
+            Assert(pinnedTargets.Count(t => t.Address.Equals(IPAddress.Broadcast)) == 2,
+                "全网广播覆盖全部候选端口");
+            Assert(pinnedTargets.All(t => t.Port is 48565 or 48575), "指定网卡时仍覆盖全部候选端口");
+
+            // 8. 同一设备从两个地址发信标：首选地址不来回跳，候选地址都记录
+            using (var udpSecond = new UdpClient(new IPEndPoint(IPAddress.Parse("127.0.0.2"), 0)))
+            {
+                for (var i = 0; i < 3; i++)
+                {
+                    await udp.SendAsync(Encoding.UTF8.GetBytes(beaconJson), new IPEndPoint(IPAddress.Loopback, discoveryPort));
+                    await udpSecond.SendAsync(Encoding.UTF8.GetBytes(beaconJson), new IPEndPoint(IPAddress.Loopback, discoveryPort));
+                }
+            }
+
+            await Task.Delay(400);
+            var candidates = discoveredPeer.CandidateAddresses();
+            Assert(candidates.Contains("127.0.0.1") && candidates.Contains("127.0.0.2"), "同一设备的多来源地址都被记录");
+            Assert(discoveredPeer.Ip == "127.0.0.1", "首选地址保持稳定，不随信标来回跳");
             Write("UDP 设备发现通过");
+
+            // 9. 指定网卡时只接受同一网段的信标（用本机真实网卡做过滤基准，回环来源应被忽略）
+            var realAdapter = NetworkInfo.GetAdapters().FirstOrDefault();
+            if (realAdapter is not null)
+            {
+                var pinnedPort = GetFreeUdpPort();
+                using var pinnedDiscovery = new DiscoveryService(
+                    server.Port, "self-test", "selftest-pinned", pinnedPort, realAdapter.Ipv4);
+                var pinnedSeen = false;
+                pinnedDiscovery.PeerUpdated += _ => pinnedSeen = true;
+                pinnedDiscovery.Start();
+
+                using var udpOther = new UdpClient();
+                await udpOther.SendAsync(
+                    Encoding.UTF8.GetBytes(beaconJson),
+                    new IPEndPoint(IPAddress.Loopback, pinnedPort));
+                await Task.Delay(600);
+
+                Assert(!pinnedSeen, "指定网卡时忽略来自其它网段的信标");
+                Assert(pinnedDiscovery.PinnedInterfaceIp == realAdapter.Ipv4, "发现服务绑定到指定网卡");
+                Write("指定局域网的发现过滤通过");
+            }
         }
         finally
         {

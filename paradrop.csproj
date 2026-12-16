@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- 安装包/文件属性使用的版本信息 -->
-    <Version>1.1.0</Version>
+    <Version>1.1.1</Version>
     <AssemblyTitle>Paradrop</AssemblyTitle>
     <Product>Paradrop</Product>
     <Company>Paradrop</Company>

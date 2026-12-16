@@ -221,27 +221,42 @@ public static class TransferClient
         }
     }
 
+    /// <summary>
+    /// 连接对端。同一设备可能有多块网卡（有线 + Wi-Fi），按候选地址逐个尝试；
+    /// 成功一次后记下该地址（<see cref="Peer.LastGoodIp"/>），下次优先使用。
+    /// </summary>
     private static async Task<TcpClient> ConnectAsync(Peer peer, CancellationToken ct)
     {
-        var client = new TcpClient();
-        try
+        var candidates = peer.CandidateAddresses();
+        if (candidates.Count == 0)
+            candidates = new[] { peer.Ip };
+
+        Exception? lastError = null;
+        foreach (var ip in candidates)
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            await client.ConnectAsync(peer.Ip, peer.Port, timeout.Token).ConfigureAwait(false);
-            client.NoDelay = true;
-            return client;
+            var client = new TcpClient();
+            try
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(candidates.Count > 1 ? 5 : 10));
+                await client.ConnectAsync(ip, peer.Port, timeout.Token).ConfigureAwait(false);
+                client.NoDelay = true;
+                peer.LastGoodIp = ip;
+                return client;
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                client.Dispose();
+                lastError = new TimeoutException(Loc.F("Str.ErrConnectTimeout", ip, peer.Port));
+            }
+            catch (Exception ex)
+            {
+                client.Dispose();
+                lastError = ex;
+            }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-        {
-            client.Dispose();
-            throw new TimeoutException(Loc.F("Str.ErrConnectTimeout", peer.Ip, peer.Port));
-        }
-        catch
-        {
-            client.Dispose();
-            throw;
-        }
+
+        throw lastError ?? new TimeoutException(Loc.F("Str.ErrConnectTimeout", peer.Ip, peer.Port));
     }
 
     private static async Task WriteHeaderAsync(Stream stream, TransferHeader header, CancellationToken ct)
